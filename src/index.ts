@@ -228,6 +228,19 @@ export default {
     const requestId = requestIdFor(request);
     const url = new URL(request.url);
     const { pathname } = url;
+    // The public OpenNext boundary does not run Portal middleware.
+    if (url.hostname === 'www.svc.plus' && pathname === '/' &&
+        (request.method === 'GET' || request.method === 'HEAD')) {
+      const target = new URL('https://xworktech.com/');
+      for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
+        const value = url.searchParams.get(key);
+        if (value && value.length <= 128) target.searchParams.set(key, value);
+      }
+      return new Response(null, { status: 307, headers: {
+        Location: target.toString(), 'Cache-Control': 'private, no-store', 'X-Request-Id': requestId,
+      } });
+    }
+
     const websiteHosts = (env.WEBSITE_HOSTS || '').split(',').map(host => host.trim().toLowerCase());
     const isBrandHost = websiteHosts.includes(url.hostname.toLowerCase());
     // Public discovery files belong to the Portal build, not the fixed edge

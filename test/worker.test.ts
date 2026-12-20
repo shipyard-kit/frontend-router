@@ -444,3 +444,32 @@ describe('brand domains', () => {
     expect(response.status).toBe(500);
   });
 });
+
+describe('www homepage', () => {
+  it.each(['GET', 'HEAD'])('redirects %s before dispatch with only bounded campaign parameters', async method => {
+    const runtime = env();
+    const url = new URL('https://www.svc.plus/?utm_source=a%26b&utm_source=second&utm_medium=email&utm_campaign=launch&utm_content=hero&utm_term=one+two&token=private&next=https://example.org');
+    const response = await worker.fetch(new Request(url, { method, headers: { Accept: 'text/markdown' } }), runtime);
+    expect(response.status).toBe(307);
+    expect(response.headers.get('Location')).toBe('https://xworktech.com/?utm_source=a%26b&utm_medium=email&utm_campaign=launch&utm_content=hero&utm_term=one+two');
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.body).toBeNull();
+    expect(runtime.SSR_PUBLIC?.fetch).not.toHaveBeenCalled();
+  });
+
+  it('drops empty and oversized values', async () => {
+    const limit = 'a'.repeat(128);
+    const response = await worker.fetch(new Request('https://www.svc.plus/?utm_source=&utm_medium=' + limit + '&utm_term=' + limit + 'b'), env());
+    expect(response.headers.get('Location')).toBe('https://xworktech.com/?utm_medium=' + limit);
+  });
+
+  it.each([
+    ['POST', 'www.svc.plus/'], ['GET', 'www.svc.plus/about'], ['GET', 'www.svc.plus.example.org/'],
+    ['GET', 'svc.plus/'], ['GET', 'console.svc.plus/'], ['GET', 'xconnect.svc.plus/'], ['GET', 'xworktech.com/'],
+  ])('leaves %s %s on its original boundary', async (method, path) => {
+    const response = await worker.fetch(new Request('https://' + path, {
+      method, headers: { 'X-Forwarded-Host': 'www.svc.plus' },
+    }), env());
+    expect(await response.text()).toBe('public');
+  });
+});
