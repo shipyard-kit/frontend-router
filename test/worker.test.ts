@@ -445,7 +445,7 @@ describe('brand domains', () => {
   });
 });
 
-describe('www homepage', () => {
+describe('www legacy marketing redirects', () => {
   it.each(['GET', 'HEAD'])('redirects %s before dispatch with only bounded campaign parameters', async method => {
     const runtime = env();
     const url = new URL('https://www.svc.plus/?utm_source=a%26b&utm_source=second&utm_medium=email&utm_campaign=launch&utm_content=hero&utm_term=one+two&token=private&next=https://example.org');
@@ -457,6 +457,47 @@ describe('www homepage', () => {
     expect(runtime.SSR_PUBLIC?.fetch).not.toHaveBeenCalled();
   });
 
+  it.each(['GET', 'HEAD'])('redirects confirmed marketing pages for %s', async method => {
+    for (const path of ['/about', '/company/', '/products/xconnect', '/blogs/news', '/docs/guide',
+      '/download', '/services/openclaw', '/xcloudflow', '/support/discussions', '/blogs/topic/article.zh', '/blogs/topic/article.en',
+      ...['about', 'company', 'contact', 'privacy', 'terms', 'support', 'products', 'prices', 'referral', 'download', 'docs', 'blogs'].flatMap(name => [`/${name}`, `/${name}/example`])]) {
+      const runtime = env();
+      const response = await worker.fetch(new Request(`https://www.svc.plus${path}?utm_source=test&code=secret`, { method }), runtime);
+      expect(response.status, path).toBe(307);
+      expect(response.headers.get('Location'), path).toBe('https://xworktech.com/?utm_source=test');
+      expect(response.headers.get('Cache-Control'), path).toBe('private, no-store');
+      expect(response.body, path).toBeNull();
+    }
+  });
+
+  it.each(['GET', 'HEAD'])('preserves non-marketing paths for %s', async method => {
+    const paths = [
+      ['/.well-known/security.txt', 'ssr-public'], ['/llms.txt', 'ssr-public'],
+      ['/products/xconnect.md', 'ssr-public'], ['/robots.txt', 'static'], ['/sitemap.xml', 'static'],
+      ['/api/auth/session', 'ssr-auth'], ['/api/connectors/google-drive/callback', 'api'],
+      ['/login', 'ssr-auth'], ['/register', 'ssr-auth'], ['/account-recovery', 'ssr-public'], ['/panel/account', 'ssr-console'],
+      ['/products/xconnect/callback', 'ssr-public'], ['/products/xconnect/oauth/callback', 'ssr-public'],
+      ['/products/.well-known/openid-configuration', 'ssr-public'], ['/products/api/status', 'ssr-public'],
+      ['/products/asset.js', 'static'], ['/download/client.zip', 'ssr-content'],
+      ['/aboutness', 'ssr-public'], ['/unknown', 'ssr-public'],
+    ];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('upstream'));
+    try {
+      for (const [path, route] of paths) {
+        const response = await worker.fetch(new Request(`https://www.svc.plus${path}`, { method }), env());
+        expect(response.headers.get('X-Frontend-Route'), path).toBe(route);
+        expect(response.status, path).not.toBe(307);
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('leaves non-read marketing requests on their original boundary', async () => {
+    const response = await worker.fetch(new Request('https://www.svc.plus/blogs/news', { method: 'POST' }), env());
+    expect(response.headers.get('X-Frontend-Route')).toBe('ssr-content');
+  });
+
   it('drops empty and oversized values', async () => {
     const limit = 'a'.repeat(128);
     const response = await worker.fetch(new Request('https://www.svc.plus/?utm_source=&utm_medium=' + limit + '&utm_term=' + limit + 'b'), env());
@@ -464,7 +505,7 @@ describe('www homepage', () => {
   });
 
   it.each([
-    ['POST', 'www.svc.plus/'], ['GET', 'www.svc.plus/about'], ['GET', 'www.svc.plus.example.org/'],
+    ['POST', 'www.svc.plus/'], ['GET', 'www.svc.plus.example.org/'],
     ['GET', 'svc.plus/'], ['GET', 'console.svc.plus/'], ['GET', 'xconnect.svc.plus/'], ['GET', 'xworktech.com/'],
   ])('leaves %s %s on its original boundary', async (method, path) => {
     const response = await worker.fetch(new Request('https://' + path, {

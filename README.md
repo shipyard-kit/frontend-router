@@ -68,3 +68,16 @@ service binding, so login/API mutations must be submitted directly to the platfo
 The production contract uses xworktech.com and www.xworktech.com for the homepage,
 and https://svc.plus for platform navigation. Unconfigured environments retain
 the existing full frontend dispatch.
+
+### Temporary legacy www marketing redirects
+
+On `www.svc.plus`, GET and HEAD requests for the confirmed legacy marketing
+page families listed in `LEGACY_MARKETING_PREFIXES` (and `/`) return a 307 to
+`https://xworktech.com/`. Only the existing five bounded `utm_*` parameters
+are forwarded; all other query parameters are discarded. Responses are
+`private, no-store`. Other hosts and non-read methods retain their existing
+routing. `/login` and `/register` continue to use the existing authentication
+boundary. Discovery documents, files, auth/oauth/callback paths are excluded even inside a marketing family. Unknown paths remain on their
+existing boundary; newly introduced marketing families require an explicit
+addition and tests. Rolling back the router version restores the previous
+homepage-only redirect.

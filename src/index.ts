@@ -1,4 +1,4 @@
-import { routeForPath, staticSectionForPath, type StaticSection } from './routes';
+import { isStaticAsset, routeForPath, staticSectionForPath, type StaticSection } from './routes';
 import type { Env, FrontendRoute, WorkerServiceBinding } from './types';
 
 const HOP_BY_HOP_HEADERS = ['connection', 'content-length', 'host', 'keep-alive', 'transfer-encoding'];
@@ -38,6 +38,26 @@ const PUBLIC_WEBSITE_SITEMAP_PATHS = [
   '/docs',
   '/blogs',
 ];
+
+// Confirmed legacy public page families. Unknown routes stay on their existing
+// boundary so new application endpoints cannot accidentally be redirected.
+const LEGACY_MARKETING_PREFIXES = [
+  '/about', '/company', '/contact', '/privacy', '/terms', '/support',
+  '/products', '/prices', '/referral', '/download', '/docs', '/blogs',
+  '/ebooks', '/services', '/xworkmate-suite', '/xcloudflow', '/xscopehub',
+  '/xconnect', '/global-mesh',
+] as const;
+
+function isLegacyMarketingPage(pathname: string): boolean {
+  if (pathname === '/') return true;
+  // Assets, discovery documents and callbacks must keep their existing owner,
+  // including when nested beneath a marketing page family.
+  if (isStaticAsset(pathname) || (/\.[^/]+$/.test(pathname) && !/\.(?:zh|en)$/.test(pathname)) ||
+      pathname.split('/').some((part) => /^(?:callback|oauth|auth|api|\.well-known|_edge|_next)$/i.test(part))) return false;
+  return LEGACY_MARKETING_PREFIXES.some((prefix) =>
+    pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 function isPlatformOnlyPath(pathname: string): boolean {
   if (isPublicServiceApiPath(pathname)) return false;
@@ -229,7 +249,7 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     // The public OpenNext boundary does not run Portal middleware.
-    if (url.hostname === 'www.svc.plus' && pathname === '/' &&
+    if (url.hostname === 'www.svc.plus' && isLegacyMarketingPage(pathname) &&
         (request.method === 'GET' || request.method === 'HEAD')) {
       const target = new URL('https://xworktech.com/');
       for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
