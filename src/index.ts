@@ -43,17 +43,16 @@ const PUBLIC_WEBSITE_SITEMAP_PATHS = [
 // boundary so new application endpoints cannot accidentally be redirected.
 const LEGACY_MARKETING_PREFIXES = [
   '/about', '/company', '/contact', '/privacy', '/terms', '/support',
-  '/products', '/prices', '/referral', '/download', '/docs', '/blogs',
-  '/ebooks', '/services', '/xworkmate-suite', '/xcloudflow', '/xscopehub',
+  '/products', '/prices', '/pricing', '/referral', '/download', '/docs', '/blogs', '/blog',
+  '/ebooks', '/xworkmate-suite', '/xcloudflow', '/xscopehub',
   '/xconnect', '/global-mesh',
 ] as const;
 
 function isLegacyMarketingPage(pathname: string): boolean {
   if (pathname === '/') return true;
-  // Assets, discovery documents and callbacks must keep their existing owner,
-  // including when nested beneath a marketing page family.
+  // This boundary is shared with Portal and the VPS Nginx route policy.
   if (isStaticAsset(pathname) || (/\.[^/]+$/.test(pathname) && !/\.(?:zh|en)$/.test(pathname)) ||
-      pathname.split('/').some((part) => /^(?:callback|oauth|auth|api|\.well-known|_edge|_next)$/i.test(part))) return false;
+      pathname.split('/').some((part) => /^(?:api|auth|login|register|oauth|callback|webhook|return|\.well-known|_edge|_next|assets|static)$/i.test(part))) return false;
   return LEGACY_MARKETING_PREFIXES.some((prefix) =>
     pathname === prefix || pathname.startsWith(`${prefix}/`),
   );

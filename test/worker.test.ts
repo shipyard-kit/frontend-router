@@ -459,7 +459,7 @@ describe('www legacy marketing redirects', () => {
 
   it.each(['GET', 'HEAD'])('redirects confirmed marketing pages for %s', async method => {
     for (const path of ['/about', '/company/', '/products/xconnect', '/blogs/news', '/docs/guide',
-      '/download', '/services/openclaw', '/xcloudflow', '/support/discussions', '/blogs/topic/article.zh', '/blogs/topic/article.en',
+      '/download', '/pricing', '/blog/news.en', '/xcloudflow', '/xscopehub', '/xconnect', '/global-mesh', '/support/discussions', '/blogs/topic/article.zh', '/blogs/topic/article.en',
       ...['about', 'company', 'contact', 'privacy', 'terms', 'support', 'products', 'prices', 'referral', 'download', 'docs', 'blogs'].flatMap(name => [`/${name}`, `/${name}/example`])]) {
       const runtime = env();
       const response = await worker.fetch(new Request(`https://www.svc.plus${path}?utm_source=test&code=secret`, { method }), runtime);
@@ -479,6 +479,11 @@ describe('www legacy marketing redirects', () => {
       ['/products/xconnect/callback', 'ssr-public'], ['/products/xconnect/oauth/callback', 'ssr-public'],
       ['/products/.well-known/openid-configuration', 'ssr-public'], ['/products/api/status', 'ssr-public'],
       ['/products/asset.js', 'static'], ['/download/client.zip', 'ssr-content'],
+      ['/products/login', 'ssr-public'], ['/products/register', 'ssr-public'], ['/products/webhook', 'ssr-public'],
+      ['/products/return', 'ssr-public'], ['/products/assets/icon', 'ssr-public'], ['/products/static/icon', 'ssr-public'],
+      ['/products/_edge/test', 'ssr-public'], ['/products/_next/test', 'ssr-public'], ['/products/example.EN', 'ssr-public'],
+      ['/cloud_iac', 'ssr-workspace'], ['/github', 'ssr-public'],
+      ['/services', 'ssr-public'], ['/services/openclaw', 'ssr-public'], ['/services/insight', 'ssr-public'],
       ['/aboutness', 'ssr-public'], ['/unknown', 'ssr-public'],
     ];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('upstream'));
