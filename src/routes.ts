@@ -1,6 +1,7 @@
 import type { FrontendRoute } from './types';
 
 const STATIC_PREFIXES = ['/_next/', '/static/', '/assets/'] as const;
+const IMMUTABLE_STATIC_PREFIXES = ['/_next/static/', '/static/', '/assets/'] as const;
 const STATIC_DOCUMENTS = new Set(['/favicon.ico', '/robots.txt', '/sitemap.xml']);
 const STATIC_EXTENSION = /\.(?:avif|css|gif|ico|jpe?g|js|map|png|svg|txt|webp|woff2?|xml)$/i;
 
@@ -88,6 +89,15 @@ export function isStaticAsset(pathname: string): boolean {
     STATIC_PREFIXES.some((prefix) => pathname.startsWith(prefix)) ||
     STATIC_EXTENSION.test(pathname)
   );
+}
+
+/**
+ * Only fingerprinted/static asset directories should receive long immutable
+ * edge caching. HTML pages in `static_sections` must never be marked immutable
+ * or forced through `cacheEverything`.
+ */
+export function isImmutableStaticAsset(pathname: string): boolean {
+  return IMMUTABLE_STATIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 }
 
 /**

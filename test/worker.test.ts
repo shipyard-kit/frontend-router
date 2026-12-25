@@ -244,7 +244,7 @@ describe('frontend-router worker', () => {
     expect(response.headers.get('Location')).toBe('https://console.example.test/panel?foo=bar');
   });
 
-  it('enriches static responses with immutable Cache-Control when upstream returns weak cache', async () => {
+  it('enriches immutable static asset responses with immutable Cache-Control when upstream returns weak cache', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('image data', {
         status: 200,
@@ -253,13 +253,16 @@ describe('frontend-router worker', () => {
     );
     try {
       const response = await worker.fetch(
-        new Request('https://console.example.test/marketing/logo.svg'),
+        new Request('https://console.example.test/assets/logo.svg'),
         env(),
       );
 
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('public, max-age=604800, s-maxage=604800, immutable');
       expect(response.headers.get('X-Frontend-Route')).toBe('static');
+      expect(fetchSpy.mock.calls[0][1]).toMatchObject({
+        cf: { cacheEverything: true, cacheTtl: 604800 },
+      });
     } finally {
       fetchSpy.mockRestore();
     }
@@ -281,6 +284,105 @@ describe('frontend-router worker', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('public, max-age=86400, s-maxage=86400, immutable');
       expect(response.headers.get('X-Frontend-Route')).toBe('static');
+      expect(fetchSpy.mock.calls[0][1]).toMatchObject({
+        cf: { cacheEverything: true, cacheTtl: 86400 },
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('does not apply cacheEverything or immutable caching to HTML static_sections and preserves Vary/Link', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<html><body>Blog</body></html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=0, must-revalidate',
+          Vary: 'Accept-Encoding',
+        },
+      }),
+    );
+    try {
+      const response = await worker.fetch(
+        new Request('https://console.example.test/blogs/edge-routing'),
+        env({ PAGES_ORIGIN_BLOGS: 'https://blogs.pages.dev' }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('X-Frontend-Route')).toBe('static');
+      expect(response.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
+      expect(response.headers.get('Cache-Control')).not.toContain('immutable');
+      expect(response.headers.get('Vary')).toBe('Accept-Encoding, Accept');
+      expect(response.headers.get('Link')).toContain('</.well-known/api-catalog>; rel="api-catalog"');
+      expect(response.headers.get('Link')).toContain('</auth.md>; rel="authenticate"; type="text/markdown"');
+      expect(fetchSpy.mock.calls[0][1]).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves upstream RFC 8288 Link and Vary: Accept without duplicating headers on HTML responses', async () => {
+    const upstreamLink = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<html><body>Product</body></html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          Vary: 'Accept',
+          Link: upstreamLink,
+        },
+      }),
+    );
+    try {
+      const response = await worker.fetch(
+        new Request('https://console.example.test/products/xconnect'),
+        env({ PAGES_ORIGIN_PRODUCTS: 'https://products.pages.dev' }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Vary')).toBe('Accept');
+      expect(response.headers.get('Link')).toBe(upstreamLink);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('does not force immutable caching on non-prefix static assets such as /marketing/*', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('svg data', {
+        status: 200,
+        headers: { 'Cache-Control': 'public, max-age=0, must-revalidate' },
+      }),
+    );
+    try {
+      const response = await worker.fetch(
+        new Request('https://console.example.test/marketing/logo.svg'),
+        env(),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
+      expect(fetchSpy.mock.calls[0][1]).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('repoints retired accounts-serverless-prod.svc.plus API_ORIGIN to VPS accounts.svc.plus', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('vps-accounts'));
+    try {
+      const response = await worker.fetch(
+        new Request('https://console.example.test/api/users?limit=10'),
+        env({ API_ORIGIN: 'https://accounts-serverless-prod.svc.plus' }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('vps-accounts');
+      expect(response.headers.get('X-Frontend-Route')).toBe('api');
+      const forwarded = fetchSpy.mock.calls[0][0] as Request;
+      expect(forwarded.url).toBe('https://accounts.svc.plus/api/users?limit=10');
+      expect(forwarded.headers.get('X-Forwarded-Host')).toBe('console.example.test');
     } finally {
       fetchSpy.mockRestore();
     }
@@ -375,28 +477,50 @@ describe('brand domains', () => {
       expect(await response.text()).toBe(xml);
       expect(runtime.SSR_PUBLIC?.fetch).toHaveBeenCalledOnce();
     });
-    for (const path of ['/llms.txt', '/llms-full.txt', '/products/xworkmate.md', '/products/xconnect.en.md']) {
+    for (const path of ['/llms.txt', '/llms-full.txt', '/auth.md', '/products/xworkmate.md', '/products/xconnect.en.md']) {
       it(`serves generated discovery ${host}${path} through the public build`, async () => {
         const runtime = env({ ...website, PAGES_ORIGIN_PRODUCTS: 'https://old-products.example.test' });
         const response = await worker.fetch(new Request(`https://${host}${path}`), runtime);
         expect(response.status).toBe(200);
         expect(runtime.SSR_PUBLIC?.fetch).toHaveBeenCalledOnce();
         expect(response.headers.get('Location')).toBeNull();
-        if (path.endsWith('.md')) expect(response.headers.get('Content-Type')).toContain('text/markdown');
+        if (path.endsWith('.md')) {
+          expect(response.headers.get('Content-Type')).toContain('text/markdown');
+          expect(response.headers.get('Vary')).toContain('Accept');
+        }
       });
     }
-    // Account flows, private panels, APIs, and boundary assets stay on the
-    // platform origin. Public workspace services must remain on the brand
-    // domain, including the anonymous Free entry.
-    for (const path of ['/login', '/register', '/panel', '/panel/billing', '/dashboard', '/referrals', '/api/auth/session', '/api/auth/referrals', '/_edge/auth/login', '/_edge/console/app.js']) {
-      it(`sends ${host}${path} to the platform`, async () => {
+    // Browser account and console routes redirect 307 (no-store) to VPS console.svc.plus.
+    for (const path of ['/login', '/login?next=%2Fpanel', '/register', '/email-verification?token=abc', '/logout', '/panel', '/panel/billing', '/dashboard', '/referrals', '/referrals/history']) {
+      it(`redirects browser auth/console route ${host}${path} to VPS console.svc.plus`, async () => {
         const runtime = env(website);
         const response = await worker.fetch(new Request(`https://${host}${path}`), runtime);
-        expect(response.status).toBe(302);
-        expect(response.headers.get('Location')).toBe(`https://svc.plus${path}`);
+        expect(response.status).toBe(307);
+        expect(response.headers.get('Location')).toBe(`https://console.svc.plus${path}`);
+        expect(response.headers.get('Cache-Control')).toBe('no-store');
         expect(runtime.API_AUTH?.fetch).not.toHaveBeenCalled();
         expect(runtime.SSR_AUTH?.fetch).not.toHaveBeenCalled();
+        expect(runtime.SSR_CONSOLE?.fetch).not.toHaveBeenCalled();
         expect(runtime.SSR_PUBLIC?.fetch).not.toHaveBeenCalled();
+      });
+    }
+    // Non-public APIs and auth/console boundary assets stay off brand domains with 421.
+    for (const path of ['/api/auth/session', '/api/auth/referrals', '/api/users', '/_edge/auth/login', '/_edge/console/app.js']) {
+      it(`rejects ${host}${path} with 421 on the brand domain`, async () => {
+        const runtime = env(website);
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('upstream must not be called'));
+        try {
+          const response = await worker.fetch(new Request(`https://${host}${path}`), runtime);
+          expect(response.status).toBe(421);
+          expect(response.headers.get('Cache-Control')).toBe('no-store');
+          expect(runtime.API_AUTH?.fetch).not.toHaveBeenCalled();
+          expect(runtime.SSR_AUTH?.fetch).not.toHaveBeenCalled();
+          expect(runtime.SSR_CONSOLE?.fetch).not.toHaveBeenCalled();
+          expect(runtime.SSR_PUBLIC?.fetch).not.toHaveBeenCalled();
+          expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          fetchSpy.mockRestore();
+        }
       });
     }
     for (const path of ['/ai-workspace', '/xworkmate', '/cloud_iac', '/editor']) {
@@ -449,9 +573,13 @@ describe('brand domains', () => {
     expect(response.status).toBe(200);
     expect(runtime.SSR_CONSOLE?.fetch).toHaveBeenCalledOnce();
   });
-  it('fails closed when the platform origin is missing', async () => {
-    const response = await worker.fetch(new Request('https://www.xworktech.com/login'), env({ ...website, PLATFORM_ORIGIN: '' }));
-    expect(response.status).toBe(500);
+  it('fails closed when CONSOLE_ORIGIN is misconfigured', async () => {
+    const emptyRes = await worker.fetch(new Request('https://www.xworktech.com/login'), env({ ...website, CONSOLE_ORIGIN: '' }));
+    expect(emptyRes.status).toBe(500);
+    const httpRes = await worker.fetch(new Request('https://www.xworktech.com/login'), env({ ...website, CONSOLE_ORIGIN: 'http://console.svc.plus' }));
+    expect(httpRes.status).toBe(500);
+    const loopRes = await worker.fetch(new Request('https://www.xworktech.com/login'), env({ ...website, CONSOLE_ORIGIN: 'https://xworktech.com' }));
+    expect(loopRes.status).toBe(500);
   });
 });
 
@@ -480,12 +608,12 @@ describe('www legacy marketing redirects', () => {
     }
   });
 
-  it.each(['GET', 'HEAD'])('preserves non-marketing paths for %s', async method => {
+  it.each(['GET', 'HEAD'])('preserves non-marketing public/discovery paths for %s', async method => {
     const paths = [
-      ['/.well-known/security.txt', 'ssr-public'], ['/llms.txt', 'ssr-public'],
+      ['/.well-known/security.txt', 'ssr-public'], ['/llms.txt', 'ssr-public'], ['/auth.md', 'ssr-public'],
       ['/products/xconnect.md', 'ssr-public'], ['/robots.txt', 'ssr-public'], ['/sitemap.xml', 'static'],
-      ['/api/auth/session', 'ssr-auth'], ['/api/connectors/google-drive/callback', 'api'],
-      ['/login', 'ssr-auth'], ['/register', 'ssr-auth'], ['/account-recovery', 'ssr-public'], ['/panel/account', 'ssr-console'],
+      ['/api/auth/session', 'api'], ['/api/connectors/google-drive/callback', 'api'],
+      ['/account-recovery', 'ssr-public'],
       ['/products/xconnect/callback', 'ssr-public'], ['/products/xconnect/oauth/callback', 'ssr-public'],
       ['/products/.well-known/openid-configuration', 'ssr-public'], ['/products/api/status', 'ssr-public'],
       ['/products/asset.js', 'static'], ['/download/client.zip', 'ssr-content'],
@@ -508,6 +636,99 @@ describe('www legacy marketing redirects', () => {
     }
   });
 
+  it.each(['GET', 'HEAD'])('redirects www.svc.plus browser auth/console routes (%s) to VPS console.svc.plus with 307 no-store', async method => {
+    const paths = [
+      '/login',
+      '/login?next=%2Fpanel',
+      '/register',
+      '/register/complete?code=123',
+      '/email-verification?token=xyz',
+      '/logout',
+      '/panel',
+      '/panel/account?tab=security',
+      '/dashboard',
+      '/dashboard/cms',
+      '/referrals',
+      '/referrals/history',
+    ];
+    for (const path of paths) {
+      const runtime = env();
+      const response = await worker.fetch(new Request(`https://www.svc.plus${path}`, { method }), runtime);
+      expect(response.status, path).toBe(307);
+      expect(response.headers.get('Location'), path).toBe(`https://console.svc.plus${path}`);
+      expect(response.headers.get('Cache-Control'), path).toBe('no-store');
+      expect(runtime.SSR_AUTH?.fetch).not.toHaveBeenCalled();
+      expect(runtime.SSR_CONSOLE?.fetch).not.toHaveBeenCalled();
+      expect(runtime.SSR_PUBLIC?.fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it('pins www.svc.plus /api/* away from CF Workers and retired accounts-serverless-prod to VPS accounts.svc.plus', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"ok":true}', {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    try {
+      const cases = [
+        ['GET', '/api/auth/session'],
+        ['POST', '/api/auth/login'],
+        ['GET', '/api/v1/auth/session'],
+        ['GET', '/api/account/policy'],
+        ['GET', '/api/connectors/google-drive/callback?code=abc'],
+        ['GET', '/api/users'],
+      ] as const;
+
+      for (const [method, path] of cases) {
+        fetchSpy.mockClear();
+        const runtime = env({ API_ORIGIN: 'https://accounts-serverless-prod.svc.plus' });
+        const response = await worker.fetch(
+          new Request(`https://www.svc.plus${path}`, {
+            method,
+            headers: { Cookie: 'xc_session=test' },
+            body: method === 'POST' ? '{}' : undefined,
+          }),
+          runtime,
+        );
+
+        expect(response.status, path).toBe(200);
+        expect(response.headers.get('X-Frontend-Route'), path).toBe('api');
+        expect(runtime.SSR_AUTH?.fetch).not.toHaveBeenCalled();
+        expect(runtime.SSR_CONSOLE?.fetch).not.toHaveBeenCalled();
+        expect(runtime.API_AUTH?.fetch).not.toHaveBeenCalled();
+        expect(fetchSpy).toHaveBeenCalledOnce();
+        const forwarded = fetchSpy.mock.calls[0][0] as Request;
+        expect(forwarded.url, path).toBe(`https://accounts.svc.plus${path}`);
+        expect(forwarded.headers.get('X-Forwarded-Host')).toBe('www.svc.plus');
+        expect(forwarded.headers.get('X-Forwarded-Proto')).toBe('https');
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('defaults www.svc.plus /api/* to VPS accounts.svc.plus even if API_ORIGIN is unset', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('vps-api'));
+    try {
+      const runtime = env({ API_ORIGIN: undefined });
+      const response = await worker.fetch(new Request('https://www.svc.plus/api/users'), runtime);
+      expect(response.status).toBe(200);
+      const forwarded = fetchSpy.mock.calls[0][0] as Request;
+      expect(forwarded.url).toBe('https://accounts.svc.plus/api/users');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('rejects /_edge/auth and /_edge/console on www.svc.plus with 421', async () => {
+    for (const path of ['/_edge/auth/login.js', '/_edge/console/app.js']) {
+      const runtime = env();
+      const response = await worker.fetch(new Request(`https://www.svc.plus${path}`), runtime);
+      expect(response.status, path).toBe(421);
+      expect(runtime.SSR_AUTH?.fetch).not.toHaveBeenCalled();
+      expect(runtime.SSR_CONSOLE?.fetch).not.toHaveBeenCalled();
+    }
+  });
+
   it('leaves non-read marketing requests on their original boundary', async () => {
     const response = await worker.fetch(new Request('https://www.svc.plus/blogs/news', { method: 'POST' }), env());
     expect(response.headers.get('X-Frontend-Route')).toBe('ssr-content');
@@ -527,5 +748,288 @@ describe('www legacy marketing redirects', () => {
       method, headers: { 'X-Forwarded-Host': 'www.svc.plus' },
     }), env());
     expect(await response.text()).toBe('public');
+  });
+});
+
+describe('agent readiness & markdown negotiation', () => {
+  it.each(['GET', 'HEAD'])('serves /auth.md via ssr-public as text/markdown for %s', async (method) => {
+    const runtime = env({
+      SSR_PUBLIC: binding(new Response('# Auth Guide\n', {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      })),
+    });
+    const response = await worker.fetch(new Request('https://www.svc.plus/auth.md', { method }), runtime);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Frontend-Route')).toBe('ssr-public');
+    expect(response.headers.get('Content-Type')).toBe('text/markdown; charset=utf-8');
+    expect(response.headers.get('Vary')).toContain('Accept');
+    expect(await response.text()).toBe(method === 'HEAD' ? '' : '# Auth Guide\n');
+    expect(runtime.SSR_PUBLIC?.fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['/products/xconnect', 'PAGES_ORIGIN_PRODUCTS', 'ssr-public', 'SSR_PUBLIC'],
+    ['/blogs/edge-routing', 'PAGES_ORIGIN_BLOGS', 'ssr-content', 'SSR_CONTENT'],
+    ['/docs/overview', 'PAGES_ORIGIN_DOCS', 'ssr-content', 'SSR_CONTENT'],
+    ['/support/faq', 'PAGES_ORIGIN_SUPPORT', 'ssr-workspace', 'SSR_WORKSPACE'],
+  ] as const)(
+    'bypasses static_section (%s) when Accept: text/markdown is requested',
+    async (path, originKey, expectedRoute, bindingKey) => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('static Pages must be bypassed'));
+      try {
+        const runtime = env({
+          [originKey]: 'https://static-section.pages.dev',
+          [bindingKey]: binding(new Response('# Markdown\n', {
+            status: 200,
+            headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+          })),
+        });
+        const response = await worker.fetch(
+          new Request(`https://xworktech.com${path}`, {
+            headers: { Accept: 'text/markdown, text/html;q=0.9' },
+          }),
+          runtime,
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get('X-Frontend-Route')).toBe(expectedRoute);
+        expect(response.headers.get('Content-Type')).toContain('text/markdown');
+        expect(response.headers.get('Vary')).toContain('Accept');
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(runtime[bindingKey]?.fetch).toHaveBeenCalledOnce();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
+  it('still uses static_section when text/markdown has q=0', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<html><body>Static HTML</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+    );
+    try {
+      const runtime = env({ PAGES_ORIGIN_PRODUCTS: 'https://products.pages.dev' });
+      const response = await worker.fetch(
+        new Request('https://xworktech.com/products/xconnect', {
+          headers: { Accept: 'text/html, text/markdown;q=0' },
+        }),
+        runtime,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('X-Frontend-Route')).toBe('static');
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(runtime.SSR_PUBLIC?.fetch).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('VPS fallback origin', () => {
+  const fallbackOrigin = 'https://console-selfhost-prod-v6.svc.plus';
+
+  it.each([404, 429, 500, 502, 503])(
+    'falls back to VPS_FALLBACK_ORIGIN on primary status %d for safe GET requests',
+    async (status) => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response('<html><body>VPS Fallback</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }),
+      );
+      try {
+        const runtime = env({
+          VPS_FALLBACK_ORIGIN: fallbackOrigin,
+          SSR_PUBLIC: binding(new Response('primary failed', { status })),
+        });
+        const response = await worker.fetch(
+          new Request('https://xworktech.com/products/xconnect?lang=en', {
+            headers: { Accept: 'text/html' },
+          }),
+          runtime,
+        );
+
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe('<html><body>VPS Fallback</body></html>');
+        expect(response.headers.get('X-Frontend-Route')).toBe('ssr-public');
+        expect(response.headers.get('X-Frontend-Fallback')).toBe('vps');
+        expect(response.headers.get('Vary')).toContain('Accept');
+        expect(response.headers.get('Link')).toContain('rel="api-catalog"');
+        expect(fetchSpy).toHaveBeenCalledOnce();
+        const forwarded = fetchSpy.mock.calls[0][0] as Request;
+        expect(forwarded.url).toBe(`${fallbackOrigin}/products/xconnect?lang=en`);
+        expect(forwarded.headers.get('X-Forwarded-Host')).toBe('xworktech.com');
+        expect(forwarded.headers.get('X-Forwarded-Proto')).toBe('https');
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
+  it('falls back to VPS_FALLBACK_ORIGIN on thrown primary error for GET and HEAD while preserving Accept: text/markdown', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const req = input as Request;
+      return new Response(req.method === 'HEAD' ? null : '# VPS Markdown\n', {
+        status: 200,
+        headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      });
+    });
+    try {
+      for (const method of ['GET', 'HEAD'] as const) {
+        fetchSpy.mockClear();
+        const runtime = env({
+          VPS_FALLBACK_ORIGIN: fallbackOrigin,
+          PAGES_ORIGIN_PRODUCTS: 'https://products.pages.dev',
+          SSR_PUBLIC: { fetch: vi.fn().mockRejectedValue(new Error('worker unavailable')) },
+        });
+        const response = await worker.fetch(
+          new Request('https://xworktech.com/products/xconnect', {
+            method,
+            headers: { Accept: 'text/markdown' },
+          }),
+          runtime,
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get('X-Frontend-Fallback')).toBe('vps');
+        expect(response.headers.get('Content-Type')).toContain('text/markdown');
+        expect(response.headers.get('Vary')).toContain('Accept');
+        const forwarded = fetchSpy.mock.calls[0][0] as Request;
+        expect(forwarded.url).toBe(`${fallbackOrigin}/products/xconnect`);
+        expect(forwarded.headers.get('X-Forwarded-Host')).toBe('xworktech.com');
+        expect(forwarded.headers.get('X-Forwarded-Proto')).toBe('https');
+        expect(forwarded.headers.get('Accept')).toBe('text/markdown');
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('falls back to VPS_FALLBACK_ORIGIN for discovery document /auth.md when SSR_PUBLIC returns 503', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('# VPS Auth Doc\n', { status: 200 }),
+    );
+    try {
+      const runtime = env({
+        VPS_FALLBACK_ORIGIN: fallbackOrigin,
+        SSR_PUBLIC: binding(new Response('unavailable', { status: 503 })),
+      });
+      const response = await worker.fetch(new Request('https://www.svc.plus/auth.md'), runtime);
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('# VPS Auth Doc\n');
+      expect(response.headers.get('X-Frontend-Fallback')).toBe('vps');
+      expect(response.headers.get('Content-Type')).toBe('text/markdown; charset=utf-8');
+      const forwarded = fetchSpy.mock.calls[0][0] as Request;
+      expect(forwarded.url).toBe(`${fallbackOrigin}/auth.md`);
+      expect(forwarded.headers.get('X-Forwarded-Host')).toBe('www.svc.plus');
+      expect(forwarded.headers.get('X-Forwarded-Proto')).toBe('https');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('falls back to VPS_FALLBACK_ORIGIN when a static_section Pages origin returns 404', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('not found on pages', { status: 404 }))
+      .mockResolvedValueOnce(new Response('<html><body>VPS Blog</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }));
+    try {
+      const runtime = env({
+        PAGES_ORIGIN_BLOGS: 'https://blogs.pages.dev',
+        VPS_FALLBACK_ORIGIN: fallbackOrigin,
+      });
+      const response = await worker.fetch(new Request('https://xworktech.com/blogs/new-post'), runtime);
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('<html><body>VPS Blog</body></html>');
+      expect(response.headers.get('X-Frontend-Fallback')).toBe('vps');
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect((fetchSpy.mock.calls[0][0] as Request).url).toBe('https://blogs.pages.dev/blogs/new-post');
+      const fallbackReq = fetchSpy.mock.calls[1][0] as Request;
+      expect(fallbackReq.url).toBe(`${fallbackOrigin}/blogs/new-post`);
+      expect(fallbackReq.headers.get('X-Forwarded-Host')).toBe('xworktech.com');
+      expect(fallbackReq.headers.get('X-Forwarded-Proto')).toBe('https');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('never falls back on non-safe methods (POST) or non-fallback statuses (403) or API routes', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('unexpected fallback', { status: 200 }));
+    try {
+      // POST must not replay to VPS fallback.
+      const postRes = await worker.fetch(
+        new Request('https://console.example.test/blogs/news', { method: 'POST', body: '{}' }),
+        env({
+          VPS_FALLBACK_ORIGIN: fallbackOrigin,
+          SSR_CONTENT: binding(new Response('server error', { status: 503 })),
+        }),
+      );
+      expect(postRes.status).toBe(503);
+      expect(postRes.headers.get('X-Frontend-Fallback')).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // 403 must not fall back.
+      const forbiddenRes = await worker.fetch(
+        new Request('https://console.example.test/about'),
+        env({
+          VPS_FALLBACK_ORIGIN: fallbackOrigin,
+          SSR_PUBLIC: binding(new Response('forbidden', { status: 403 })),
+        }),
+      );
+      expect(forbiddenRes.status).toBe(403);
+      expect(forbiddenRes.headers.get('X-Frontend-Fallback')).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Self-host loop prevention.
+      const loopRes = await worker.fetch(
+        new Request(`${fallbackOrigin}/about`),
+        env({
+          VPS_FALLBACK_ORIGIN: fallbackOrigin,
+          SSR_PUBLIC: binding(new Response('missing', { status: 404 })),
+        }),
+      );
+      expect(loopRes.status).toBe(404);
+      expect(loopRes.headers.get('X-Frontend-Fallback')).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('returns the primary status when VPS fallback also throws, or 502 when both throw', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('vps unreachable'));
+    try {
+      const primary503 = await worker.fetch(
+        new Request('https://xworktech.com/about'),
+        env({
+          VPS_FALLBACK_ORIGIN: fallbackOrigin,
+          SSR_PUBLIC: binding(new Response('primary 503', { status: 503 })),
+        }),
+      );
+      expect(primary503.status).toBe(503);
+      expect(primary503.headers.get('X-Frontend-Fallback')).toBeNull();
+
+      const bothThrow = await worker.fetch(
+        new Request('https://xworktech.com/about'),
+        env({
+          VPS_FALLBACK_ORIGIN: fallbackOrigin,
+          SSR_PUBLIC: { fetch: vi.fn().mockRejectedValue(new Error('primary threw')) },
+        }),
+      );
+      expect(bothThrow.status).toBe(502);
+      expect(await bothThrow.json()).toMatchObject({ error: 'upstream_unreachable' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

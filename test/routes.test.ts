@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isStaticAsset, routeForPath, staticSectionForPath } from '../src/routes';
+import { isImmutableStaticAsset, isStaticAsset, routeForPath, staticSectionForPath } from '../src/routes';
 
 describe('frontend route table', () => {
   it.each(['catalog', 'plans', 'mcp'])('routes only exact Operations %s endpoint to Console', (endpoint) => {
@@ -83,6 +83,20 @@ describe('frontend route table', () => {
   it('does not classify ordinary page paths as static assets', () => {
     expect(isStaticAsset('/products/xconnect')).toBe(false);
     expect(isStaticAsset('/download')).toBe(false);
+  });
+
+  it('restricts immutable static caching to /_next/static/*, /static/*, and /assets/*', () => {
+    expect(isImmutableStaticAsset('/_next/static/chunks/app.js')).toBe(true);
+    expect(isImmutableStaticAsset('/static/app.css')).toBe(true);
+    expect(isImmutableStaticAsset('/assets/logo.svg')).toBe(true);
+
+    expect(isImmutableStaticAsset('/blogs/edge-routing')).toBe(false);
+    expect(isImmutableStaticAsset('/docs/overview')).toBe(false);
+    expect(isImmutableStaticAsset('/products/xconnect')).toBe(false);
+    expect(isImmutableStaticAsset('/support')).toBe(false);
+    expect(isImmutableStaticAsset('/marketing/logo.svg')).toBe(false);
+    expect(isImmutableStaticAsset('/favicon.ico')).toBe(false);
+    expect(isImmutableStaticAsset('/_next/data/build-id/index.json')).toBe(false);
   });
 });
 

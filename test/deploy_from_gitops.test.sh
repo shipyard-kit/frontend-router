@@ -93,6 +93,60 @@ jq -e '
   and .vars.PAGES_ORIGIN_DOCS == "https://ai-workspace-docs-uat.pages.dev"
   and (has("vars") and (.vars | has("PAGES_ORIGIN_SUPPORT")) == false)
   and (.vars | has("PAGES_ORIGIN_PRODUCTS")) == false
+  and (.vars | has("VPS_FALLBACK_ORIGIN")) == false
+  and (.vars | has("CONSOLE_ORIGIN")) == false
 ' "${test_dir}/wrangler.json" >/dev/null
+
+# Retired prod serverless api_origin must be repointed to VPS accounts.svc.plus,
+# and optional vps_fallback_origin / console_origin must be rendered when set.
+cat >"${test_dir}/routing-prod.json" <<'EOF'
+{
+  "kind": "EdgeRoutingConfig",
+  "metadata": {"mode": "serverless"},
+  "spec": {
+    "runtime": {"mode": "serverless"},
+    "serverless": {
+      "console_host": "console-serverless-prod.svc.plus",
+      "frontend_router": {
+        "worker_name": "frontend-router-prod",
+        "website": {"hosts": ["xworktech.com"], "platform_origin": "https://svc.plus"},
+        "host": "console-serverless-prod.svc.plus",
+        "console_origin": "https://console.svc.plus",
+        "vps_fallback_origin": "https://console-selfhost-prod-v6.svc.plus",
+        "pages_origin": "https://ai-workspace-portal-prod.pages.dev",
+        "api_origin": "https://accounts-serverless-prod.svc.plus",
+        "static_cache_ttl": 604800,
+        "public_cache_ttl": 3600,
+        "static_sections": {},
+        "bindings": {
+          "api_auth": "edge-gateway-auth-prod",
+          "auth": "frontend-ssr-auth-prod",
+          "content": "frontend-ssr-content-prod",
+          "console": "frontend-ssr-console-prod",
+          "workspace": "frontend-ssr-workspace-prod",
+          "public": "frontend-ssr-public-prod"
+        }
+      }
+    }
+  }
+}
+EOF
+
+pushd "${repo_root}" >/dev/null
+PATH="${test_dir}/bin:${PATH}" \
+MOCK_WRANGLER_CONFIG="${test_dir}/wrangler-prod.json" \
+CLOUDFLARE_API_TOKEN="test-token" \
+CLOUDFLARE_ACCOUNT_ID="account-1" \
+FRONTEND_ROUTER_CONFIG_FILE="${test_dir}/routing-prod.json" \
+FRONTEND_ROUTER_ARTIFACT_FILE="${artifact_file}" \
+./scripts/deploy_from_gitops.sh >/dev/null
+popd >/dev/null
+
+jq -e '
+  .name == "frontend-router-prod"
+  and .vars.API_ORIGIN == "https://accounts.svc.plus"
+  and .vars.CONSOLE_ORIGIN == "https://console.svc.plus"
+  and .vars.VPS_FALLBACK_ORIGIN == "https://console-selfhost-prod-v6.svc.plus"
+' "${test_dir}/wrangler-prod.json" >/dev/null
 
 echo "deploy_from_gitops.test: PASS"

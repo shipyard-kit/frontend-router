@@ -32,6 +32,11 @@ console_host="$(jq -er '.spec.serverless.console_host' "${CONFIG_FILE}")"
 pages_origin="$(jq -er '.spec.serverless.frontend_router.pages_origin' "${CONFIG_FILE}")"
 api_origin="$(jq -er '.spec.serverless.frontend_router.api_origin' "${CONFIG_FILE}")"
 
+# Retired serverless accounts origin must always repoint to VPS accounts.svc.plus.
+if [[ "${api_origin}" == "https://accounts-serverless-prod.svc.plus" || "${api_origin}" == "https://accounts-serverless-prod.svc.plus/" ]]; then
+  api_origin="https://accounts.svc.plus"
+fi
+
 if [[ "${router_host}" != "${console_host}" ]]; then
   echo "frontend_router.host must match serverless.console_host" >&2
   exit 2
@@ -53,6 +58,14 @@ static_section_vars="$(jq -c '
   | from_entries
 ' "${CONFIG_FILE}")"
 
+optional_origin_vars="$(jq -c '
+  {
+    CONSOLE_ORIGIN: (.spec.serverless.frontend_router.console_origin // .spec.serverless.frontend_router.website.console_origin // null),
+    VPS_FALLBACK_ORIGIN: (.spec.serverless.frontend_router.vps_fallback_origin // null)
+  }
+  | with_entries(select(.value | type == "string" and (. | length) > 0))
+' "${CONFIG_FILE}")"
+
 static_cache_ttl="$(jq -r '.spec.serverless.frontend_router.static_cache_ttl // "604800"' "${CONFIG_FILE}")"
 public_cache_ttl="$(jq -r '.spec.serverless.frontend_router.public_cache_ttl // "3600"' "${CONFIG_FILE}")"
 
@@ -67,6 +80,7 @@ jq -n \
   --arg public_cache_ttl "${public_cache_ttl}" \
   --arg api_auth "$(jq -er '.spec.serverless.frontend_router.bindings.api_auth' "${CONFIG_FILE}")" \
   --argjson static_sections "${static_section_vars}" \
+  --argjson optional_origins "${optional_origin_vars}" \
   --arg auth "$(jq -er '.spec.serverless.frontend_router.bindings.auth' "${CONFIG_FILE}")" \
   --arg content "$(jq -er '.spec.serverless.frontend_router.bindings.content' "${CONFIG_FILE}")" \
   --arg console "$(jq -er '.spec.serverless.frontend_router.bindings.console' "${CONFIG_FILE}")" \
@@ -84,7 +98,7 @@ jq -n \
       API_ORIGIN: $api_origin,
       STATIC_CACHE_TTL: ($static_cache_ttl | tostring),
       PUBLIC_CACHE_TTL: ($public_cache_ttl | tostring)
-    } + $static_sections),
+    } + $optional_origins + $static_sections),
     services: [
       {binding: "API_AUTH", service: $api_auth},
       {binding: "SSR_AUTH", service: $auth},
