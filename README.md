@@ -1,6 +1,12 @@
 # Frontend Router
 
-`frontend-router` is the Cloudflare Worker ingress for `console.svc.plus`. It is deliberately separate from [`edge-gateway`](https://github.com/ai-workspace-services/edge-gateway): this Worker owns frontend dispatch, while `edge-gateway` owns API authentication, service routing, CORS, and Cloud Run failover.
+`frontend-router` is the active Cloudflare Worker edge router for `www.svc.plus` (proxied public edge traffic, legacy marketing `307` redirects to `xworktech.com`, and dynamic `/robots.txt` / `/llms.txt` / `/.well-known/*` discovery forwarding to `ssr-public`) and the shared serverless ingress contract for Console SSR boundaries. It is deliberately separate from [`edge-gateway`](https://github.com/shipyard-kit/edge-gateway): this Worker owns frontend dispatch, while `edge-gateway` owns API authentication, service routing, CORS, and failover.
+
+## Current production role (`frontend-router-prod`)
+
+- **Do not delete or archive while `www.svc.plus` is proxied through it.** It serves as the edge traffic steering layer in front of the five OpenNext SSR Workers and keeps dynamic SEO/GEO endpoints aligned with Portal (VPS `prod-k3s-v6` remains the full-traffic fallback origin).
+- Forwards `/robots.txt`, `/llms.txt`, `/llms-full.txt`, `/products/*.md`, and brand `/sitemap.xml` directly to `ssr-public` so host-specific `Content-Signal`, private-path disallows, and Anthropic bot restrictions (`ClaudeBot`, `Claude-SearchBot`, `Claude-User`, `Claude-Agent`) stay single-sourced in Portal.
+- Temporarily redirects (`307`, `private, no-store`) legacy `www.svc.plus` marketing page families to `https://xworktech.com/` while preserving login, API, OAuth callback, and discovery paths.
 
 ## Request ownership
 
@@ -31,7 +37,7 @@ when its origin is configured, through GitOps
 The sections are prefix-matched, so a declared section takes every path beneath
 it. Publish the section before declaring its origin.
 
-The complete environment and migration contract is documented in [Console Frontend Router 与 Edge Gateway 目标架构及实施计划](https://github.com/ai-workspace-services/knowledge/blob/main/docs/zh/frontend-edge-routing-target-architecture.md).
+The complete environment and migration contract is documented in [Console Frontend Router 与 Edge Gateway 目标架构及实施计划](https://github.com/shipyard-kit/knowledge/blob/main/docs/zh/frontend-edge-routing-target-architecture.md).
 
 ## Local development
 
