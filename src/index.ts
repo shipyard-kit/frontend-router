@@ -1,21 +1,40 @@
-import { isStaticAsset, routeForPath, staticSectionForPath, type StaticSection } from './routes';
+import { isImmutableStaticAsset, isStaticAsset, routeForPath, staticSectionForPath, type StaticSection } from './routes';
 import type { Env, FrontendRoute, WorkerServiceBinding } from './types';
 
 const HOP_BY_HOP_HEADERS = ['connection', 'content-length', 'host', 'keep-alive', 'transfer-encoding'];
-// Brand domains render every public page themselves. Account flows and APIs
-// stay on the platform origin, while public workspace services remain on the
-// brand domain so their links do not fall through to a retired platform URL.
-const PLATFORM_ONLY_PREFIXES = [
+const DEFAULT_VPS_CONSOLE_ORIGIN = 'https://console.svc.plus';
+const DEFAULT_VPS_ACCOUNTS_ORIGIN = 'https://accounts.svc.plus';
+const RETIRED_API_HOSTS = new Set(['accounts-serverless-prod.svc.plus']);
+const AGENT_DISCOVERY_LINK_HEADER = [
+  '</.well-known/api-catalog>; rel="api-catalog"',
+  '</llms.txt>; rel="describedby"; type="text/plain"',
+  '</auth.md>; rel="authenticate"; type="text/markdown"',
+  '</.well-known/agent.json>; rel="service-meta"',
+  '</.well-known/mcp/server-card.json>; rel="mcp-server"',
+].join(', ');
+const HTML_DISCOVERY_ROUTES = new Set<FrontendRoute>(['static', 'ssr-public', 'ssr-content', 'ssr-workspace']);
+
+// Browser auth and console paths must stay pinned to the VPS Console origin.
+const BROWSER_CONSOLE_PREFIXES = [
   '/login',
   '/register',
   '/email-verification',
+  '/account-recovery',
+  '/email',
+  '/account-deletion',
   '/logout',
   '/panel',
   '/dashboard',
   '/referrals',
+] as const;
+const AUTH_CONSOLE_ASSET_PREFIXES = ['/_edge/auth', '/_edge/console'] as const;
+// Brand domains render every public page themselves. Account flows and APIs
+// stay on the VPS platform origins, while public workspace services remain on
+// the brand domain so their links do not fall through to a retired platform URL.
+const PLATFORM_ONLY_PREFIXES = [
+  ...BROWSER_CONSOLE_PREFIXES,
   '/api',
-  '/_edge/auth',
-  '/_edge/console',
+  ...AUTH_CONSOLE_ASSET_PREFIXES,
 ] as const;
 const PUBLIC_SERVICE_API_PREFIXES = ['/api/ai-workspace', '/api/xworkmate'] as const;
 const PUBLIC_WEBSITE_SITEMAP_PATHS = [
@@ -48,25 +67,82 @@ const LEGACY_MARKETING_PREFIXES = [
   '/xconnect', '/global-mesh',
 ] as const;
 
+function matchesPrefix(pathname: string, prefix: string): boolean {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
 function isLegacyMarketingPage(pathname: string): boolean {
   if (pathname === '/') return true;
   // This boundary is shared with Portal and the VPS Nginx route policy.
   if (isStaticAsset(pathname) || (/\.[^/]+$/.test(pathname) && !/\.(?:zh|en)$/.test(pathname)) ||
       pathname.split('/').some((part) => /^(?:api|auth|login|register|oauth|callback|webhook|return|\.well-known|_edge|_next|assets|static)$/i.test(part))) return false;
-  return LEGACY_MARKETING_PREFIXES.some((prefix) =>
-    pathname === prefix || pathname.startsWith(`${prefix}/`),
-  );
+  return LEGACY_MARKETING_PREFIXES.some((prefix) => matchesPrefix(pathname, prefix));
+}
+
+function isBrowserConsolePath(pathname: string): boolean {
+  return BROWSER_CONSOLE_PREFIXES.some((prefix) => matchesPrefix(pathname, prefix));
+}
+
+function isAuthConsoleAssetPath(pathname: string): boolean {
+  return AUTH_CONSOLE_ASSET_PREFIXES.some((prefix) => matchesPrefix(pathname, prefix));
+}
+
+function isApiPath(pathname: string): boolean {
+  return matchesPrefix(pathname, '/api');
 }
 
 function isPlatformOnlyPath(pathname: string): boolean {
   if (isPublicServiceApiPath(pathname)) return false;
-  return PLATFORM_ONLY_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  return PLATFORM_ONLY_PREFIXES.some((prefix) => matchesPrefix(pathname, prefix));
 }
 
 function isPublicServiceApiPath(pathname: string): boolean {
-  return PUBLIC_SERVICE_API_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-  );
+  return PUBLIC_SERVICE_API_PREFIXES.some((prefix) => matchesPrefix(pathname, prefix));
+}
+
+function prefersMarkdown(request: Request): boolean {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return false;
+  const accept = request.headers.get('Accept');
+  if (!accept) return false;
+  return accept.split(',').some((part) => {
+    const [mediaType, ...params] = part.trim().toLowerCase().split(';');
+    if (mediaType.trim() !== 'text/markdown') return false;
+    const qParam = params.map((param) => param.trim()).find((param) => param.startsWith('q='));
+    if (!qParam) return true;
+    const q = Number.parseFloat(qParam.slice(2));
+    return Number.isFinite(q) && q > 0;
+  });
+}
+
+function appendVaryHeader(headers: Headers, token: string): void {
+  const existing = headers.get('Vary');
+  if (!existing) {
+    headers.set('Vary', token);
+    return;
+  }
+  const existingTokens = existing
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  if (!existingTokens.includes(token.toLowerCase())) {
+    headers.set('Vary', `${existing}, ${token}`);
+  }
+}
+
+function applyAgentReadinessHeaders(headers: Headers, status: number, route: FrontendRoute): void {
+  if (status < 200 || status >= 300 || !HTML_DISCOVERY_ROUTES.has(route)) return;
+  const contentType = headers.get('Content-Type')?.toLowerCase() || '';
+  if (contentType.includes('text/html')) {
+    appendVaryHeader(headers, 'Accept');
+    const existingLink = headers.get('Link');
+    if (!existingLink) {
+      headers.set('Link', AGENT_DISCOVERY_LINK_HEADER);
+    } else if (!existingLink.toLowerCase().includes('rel="api-catalog"')) {
+      headers.append('Link', AGENT_DISCOVERY_LINK_HEADER);
+    }
+  } else if (contentType.includes('text/markdown')) {
+    appendVaryHeader(headers, 'Accept');
+  }
 }
 
 function jsonError(message: string, status: number, requestId: string): Response {
@@ -122,11 +198,106 @@ function requestForOrigin(request: Request, origin: string, requestId: string, r
   return new Request(destination, init);
 }
 
-function responseWithRouteHeaders(response: Response, route: FrontendRoute, requestId: string): Response {
+interface ResponseDecorationOptions {
+  fallback?: 'vps';
+  forceMarkdownContentType?: boolean;
+  stripBody?: boolean;
+}
+
+function responseWithRouteHeaders(
+  response: Response,
+  route: FrontendRoute,
+  requestId: string,
+  options: ResponseDecorationOptions = {},
+): Response {
   const headers = new Headers(response.headers);
+  if (options.forceMarkdownContentType && response.ok) {
+    headers.set('Content-Type', 'text/markdown; charset=utf-8');
+  }
+  applyAgentReadinessHeaders(headers, response.status, route);
   headers.set('X-Frontend-Route', route);
   headers.set('X-Request-Id', requestId);
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  if (options.fallback) {
+    headers.set('X-Frontend-Fallback', options.fallback);
+  }
+  return new Response(options.stripBody ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function resolveConsoleOrigin(env: Env, websiteHosts: string[]): URL | undefined {
+  const configured = env.CONSOLE_ORIGIN !== undefined ? env.CONSOLE_ORIGIN.trim() : DEFAULT_VPS_CONSOLE_ORIGIN;
+  if (!configured) return undefined;
+  try {
+    const parsed = new URL(configured);
+    const targetHost = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      targetHost === 'www.svc.plus' ||
+      websiteHosts.includes(targetHost)
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function consoleRedirectResponse(url: URL, consoleOrigin: URL, requestId: string): Response {
+  const target = new URL(consoleOrigin.toString());
+  // Assign path/search separately: //evil.example must remain a path.
+  target.pathname = url.pathname;
+  target.search = url.search;
+  return new Response(null, {
+    status: 307,
+    headers: {
+      Location: target.toString(),
+      'Cache-Control': 'no-store',
+      'X-Request-Id': requestId,
+    },
+  });
+}
+
+function resolveApiOrigin(env: Env, defaultToVps = false): string | undefined {
+  const configured = env.API_ORIGIN?.trim();
+  if (!configured) {
+    return defaultToVps ? DEFAULT_VPS_ACCOUNTS_ORIGIN : undefined;
+  }
+  try {
+    const parsed = new URL(configured);
+    if (RETIRED_API_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return DEFAULT_VPS_ACCOUNTS_ORIGIN;
+    }
+  } catch {
+    // Let requestForOrigin validate malformed origins consistently.
+  }
+  return configured;
+}
+
+function resolveVpsFallbackOrigin(env: Env, requestHostname: string): string | undefined {
+  const configured = env.VPS_FALLBACK_ORIGIN?.trim();
+  if (!configured) return undefined;
+  try {
+    const parsed = new URL(configured);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return undefined;
+    if (parsed.hostname.toLowerCase() === requestHostname.toLowerCase()) return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function shouldFallbackStatus(status: number): boolean {
+  return status === 404 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function canFallbackToVps(request: Request, route: FrontendRoute): boolean {
+  return (request.method === 'GET' || request.method === 'HEAD') && route !== 'api' && route !== 'api-auth';
 }
 
 function publicWebsiteDocumentResponse(request: Request, url: URL): Response | undefined {
@@ -199,12 +370,21 @@ async function dispatch(
   route: FrontendRoute,
   requestId: string,
   staticOrigin?: string,
+  defaultApiToVps = false,
 ): Promise<Response> {
   if (route === 'static') {
     const origin = staticOrigin || env.PAGES_ORIGIN;
     if (!origin) return jsonError('Pages origin is not configured', 500, requestId);
-    const ttl = parseTtlSeconds(env.STATIC_CACHE_TTL, 604800);
     const originRequest = requestForOrigin(request, origin, requestId, route);
+    const pathname = new URL(request.url).pathname;
+
+    // Only fingerprinted/static asset prefixes get cacheEverything + immutable.
+    // HTML pages in static_sections must remain negotiable and non-immutable.
+    if (!isImmutableStaticAsset(pathname)) {
+      return fetch(originRequest);
+    }
+
+    const ttl = parseTtlSeconds(env.STATIC_CACHE_TTL, 604800);
     const response = await fetch(originRequest, {
       cf: {
         cacheEverything: true,
@@ -228,8 +408,9 @@ async function dispatch(
   }
 
   if (route === 'api') {
-    if (!env.API_ORIGIN) return jsonError('API origin is not configured', 500, requestId);
-    return fetch(requestForOrigin(request, env.API_ORIGIN, requestId, route));
+    const apiOrigin = resolveApiOrigin(env, defaultApiToVps);
+    if (!apiOrigin) return jsonError('API origin is not configured', 500, requestId);
+    return fetch(requestForOrigin(request, apiOrigin, requestId, route));
   }
 
   if (route === 'api-auth') {
@@ -242,13 +423,75 @@ async function dispatch(
   return binding.fetch(requestWithRouterHeaders(request, requestId, route));
 }
 
+async function dispatchWithVpsFallback(
+  request: Request,
+  env: Env,
+  route: FrontendRoute,
+  requestId: string,
+  requestHostname: string,
+  options: {
+    staticOrigin?: string;
+    defaultApiToVps?: boolean;
+    forceMarkdownContentType?: boolean;
+    stripBody?: boolean;
+  } = {},
+): Promise<Response> {
+  const vpsFallbackOrigin = canFallbackToVps(request, route)
+    ? resolveVpsFallbackOrigin(env, requestHostname)
+    : undefined;
+  const decoration: ResponseDecorationOptions = {
+    forceMarkdownContentType: options.forceMarkdownContentType,
+    stripBody: options.stripBody,
+  };
+
+  let primaryResponse: Response | undefined;
+  try {
+    primaryResponse = await dispatch(
+      request,
+      env,
+      route,
+      requestId,
+      options.staticOrigin,
+      options.defaultApiToVps,
+    );
+  } catch (error) {
+    if (!vpsFallbackOrigin) {
+      console.error(`frontend-router request failed (${route})`, error);
+      return jsonError('upstream_unreachable', 502, requestId);
+    }
+    console.error(`frontend-router primary failed (${route}), falling back to VPS`, error);
+    try {
+      const fallbackResponse = await fetch(requestForOrigin(request, vpsFallbackOrigin, requestId, route));
+      return responseWithRouteHeaders(fallbackResponse, route, requestId, { ...decoration, fallback: 'vps' });
+    } catch (fallbackError) {
+      console.error(`frontend-router VPS fallback failed (${route})`, fallbackError);
+      return jsonError('upstream_unreachable', 502, requestId);
+    }
+  }
+
+  if (vpsFallbackOrigin && shouldFallbackStatus(primaryResponse.status)) {
+    try {
+      const fallbackResponse = await fetch(requestForOrigin(request, vpsFallbackOrigin, requestId, route));
+      await primaryResponse.body?.cancel().catch(() => undefined);
+      return responseWithRouteHeaders(fallbackResponse, route, requestId, { ...decoration, fallback: 'vps' });
+    } catch (fallbackError) {
+      console.error(`frontend-router VPS fallback failed after ${primaryResponse.status} (${route})`, fallbackError);
+    }
+  }
+
+  return responseWithRouteHeaders(primaryResponse, route, requestId, decoration);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const requestId = requestIdFor(request);
     const url = new URL(request.url);
     const { pathname } = url;
+    const hostname = url.hostname.toLowerCase();
+    const isWwwHost = hostname === 'www.svc.plus';
+
     // The public OpenNext boundary does not run Portal middleware.
-    if (url.hostname === 'www.svc.plus' && isLegacyMarketingPage(pathname) &&
+    if (isWwwHost && isLegacyMarketingPage(pathname) &&
         (request.method === 'GET' || request.method === 'HEAD')) {
       const target = new URL('https://xworktech.com/');
       for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
@@ -260,26 +503,24 @@ export default {
       } });
     }
 
-    const websiteHosts = (env.WEBSITE_HOSTS || '').split(',').map(host => host.trim().toLowerCase());
-    const isBrandHost = websiteHosts.includes(url.hostname.toLowerCase());
+    const websiteHosts = (env.WEBSITE_HOSTS || '')
+      .split(',')
+      .map((host) => host.trim().toLowerCase())
+      .filter(Boolean);
+    const isBrandHost = websiteHosts.includes(hostname);
+
     // Public discovery files belong to the Portal build, not the fixed edge
     // sitemap or a separately configured legacy static products origin.
     const isDiscoveryDocument = pathname === '/robots.txt'
       || pathname === '/llms.txt' || pathname === '/llms-full.txt'
+      || pathname === '/auth.md'
       || /^\/products\/[a-z0-9-]+(?:\.en)?\.md$/.test(pathname)
       || (isBrandHost && pathname === '/sitemap.xml');
     if (isDiscoveryDocument && (request.method === 'GET' || request.method === 'HEAD')) {
-      try {
-        const upstream = await dispatch(request, env, 'ssr-public', requestId);
-        const headers = new Headers(upstream.headers);
-        if (upstream.ok && pathname.endsWith('.md')) headers.set('Content-Type', 'text/markdown; charset=utf-8');
-        return responseWithRouteHeaders(new Response(request.method === 'HEAD' ? null : upstream.body, {
-          status: upstream.status, statusText: upstream.statusText, headers,
-        }), 'ssr-public', requestId);
-      } catch (error) {
-        console.error('Public discovery upstream unavailable', error);
-        return jsonError('upstream_unreachable', 502, requestId);
-      }
+      return dispatchWithVpsFallback(request, env, 'ssr-public', requestId, hostname, {
+        forceMarkdownContentType: pathname.endsWith('.md'),
+        stripBody: request.method === 'HEAD',
+      });
     }
 
     // Crawler metadata belongs to every public frontend host, including the
@@ -292,31 +533,42 @@ export default {
       }
     }
 
-    if (websiteHosts.includes(url.hostname.toLowerCase())) {
+    if (isBrandHost) {
       // The brand domains own every public page and its build assets. Never
       // dispatch account pages, API calls, or Server Actions on these hosts.
       if (request.method !== 'GET' && request.method !== 'HEAD' && !isPublicServiceApiPath(pathname)) {
         return jsonError('Use the platform origin for non-read requests', 421, requestId);
       }
-      const publicWebsiteDocument = publicWebsiteDocumentResponse(request, url);
-      if (publicWebsiteDocument) {
-        return responseWithRouteHeaders(publicWebsiteDocument, 'static', requestId);
+      if (isBrowserConsolePath(pathname)) {
+        const consoleOrigin = resolveConsoleOrigin(env, websiteHosts);
+        if (!consoleOrigin) {
+          return jsonError('Console origin is not configured correctly', 500, requestId);
+        }
+        return consoleRedirectResponse(url, consoleOrigin, requestId);
       }
       if (isPlatformOnlyPath(pathname)) {
-        let platform: URL;
-        try {
-          platform = new URL(env.PLATFORM_ORIGIN || '');
-          if (platform.protocol !== 'https:' || platform.username || platform.password
-              || websiteHosts.includes(platform.hostname)) throw new Error('Invalid platform origin');
-        } catch {
-          return jsonError('Platform origin is not configured correctly', 500, requestId);
+        return jsonError('Use the platform origin for API and console requests', 421, requestId);
+      }
+    }
+
+    // Hard invariant: www.svc.plus must never serve auth/console UI or APIs
+    // from Cloudflare Workers. Redirect browser auth/console routes to VPS
+    // console.svc.plus and proxy /api/* to VPS accounts.svc.plus.
+    if (isWwwHost) {
+      if (isBrowserConsolePath(pathname)) {
+        const consoleOrigin = resolveConsoleOrigin(env, websiteHosts);
+        if (!consoleOrigin) {
+          return jsonError('Console origin is not configured correctly', 500, requestId);
         }
-        // Assign path/search separately: //evil.example must remain a path.
-        platform.pathname = pathname;
-        platform.search = url.search;
-        return new Response(null, { status: 302, headers: {
-          Location: platform.toString(), 'Cache-Control': 'no-store', 'X-Request-Id': requestId,
-        } });
+        return consoleRedirectResponse(url, consoleOrigin, requestId);
+      }
+      if (isAuthConsoleAssetPath(pathname)) {
+        return jsonError('Use the console origin for auth and console assets', 421, requestId);
+      }
+      if (isApiPath(pathname)) {
+        return dispatchWithVpsFallback(request, env, 'api', requestId, hostname, {
+          defaultApiToVps: true,
+        });
       }
     }
 
@@ -325,15 +577,12 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
-    const staticOrigin = staticOriginFor(env, pathname);
+    // Check Accept: text/markdown BEFORE staticOriginFor so markdown
+    // negotiation bypasses static CF Pages and reaches origin / VPS fallback.
+    const wantsMarkdown = prefersMarkdown(request);
+    const staticOrigin = wantsMarkdown ? undefined : staticOriginFor(env, pathname);
     const route = staticOrigin ? 'static' : routeForPath(pathname);
 
-    try {
-      const response = await dispatch(request, env, route, requestId, staticOrigin);
-      return responseWithRouteHeaders(response, route, requestId);
-    } catch (error) {
-      console.error(`frontend-router request failed (${route})`, error);
-      return jsonError('upstream_unreachable', 502, requestId);
-    }
+    return dispatchWithVpsFallback(request, env, route, requestId, hostname, { staticOrigin });
   },
 };
