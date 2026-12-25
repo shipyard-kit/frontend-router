@@ -491,7 +491,7 @@ describe('brand domains', () => {
       });
     }
     // Browser account and console routes redirect 307 (no-store) to VPS console.svc.plus.
-    for (const path of ['/login', '/login?next=%2Fpanel', '/register', '/email-verification?token=abc', '/logout', '/panel', '/panel/billing', '/dashboard', '/referrals', '/referrals/history']) {
+    for (const path of ['/login', '/login?next=%2Fpanel', '/register', '/email-verification?token=abc', '/account-recovery', '/email/verify', '/account-deletion', '/logout', '/panel', '/panel/billing', '/dashboard', '/referrals', '/referrals/history']) {
       it(`redirects browser auth/console route ${host}${path} to VPS console.svc.plus`, async () => {
         const runtime = env(website);
         const response = await worker.fetch(new Request(`https://${host}${path}`), runtime);
@@ -613,7 +613,6 @@ describe('www legacy marketing redirects', () => {
       ['/.well-known/security.txt', 'ssr-public'], ['/llms.txt', 'ssr-public'], ['/auth.md', 'ssr-public'],
       ['/products/xconnect.md', 'ssr-public'], ['/robots.txt', 'ssr-public'], ['/sitemap.xml', 'static'],
       ['/api/auth/session', 'api'], ['/api/connectors/google-drive/callback', 'api'],
-      ['/account-recovery', 'ssr-public'],
       ['/products/xconnect/callback', 'ssr-public'], ['/products/xconnect/oauth/callback', 'ssr-public'],
       ['/products/.well-known/openid-configuration', 'ssr-public'], ['/products/api/status', 'ssr-public'],
       ['/products/asset.js', 'static'], ['/download/client.zip', 'ssr-content'],
@@ -643,6 +642,10 @@ describe('www legacy marketing redirects', () => {
       '/register',
       '/register/complete?code=123',
       '/email-verification?token=xyz',
+      '/account-recovery',
+      '/account-recovery/confirm?token=abc',
+      '/email/verify?code=123',
+      '/account-deletion',
       '/logout',
       '/panel',
       '/panel/account?tab=security',

@@ -5,7 +5,15 @@ const IMMUTABLE_STATIC_PREFIXES = ['/_next/static/', '/static/', '/assets/'] as 
 const STATIC_DOCUMENTS = new Set(['/favicon.ico', '/robots.txt', '/sitemap.xml']);
 const STATIC_EXTENSION = /\.(?:avif|css|gif|ico|jpe?g|js|map|png|svg|txt|webp|woff2?|xml)$/i;
 
-const AUTH_PREFIXES = ['/login', '/register', '/email-verification', '/logout'] as const;
+const AUTH_PREFIXES = [
+  '/login',
+  '/register',
+  '/email-verification',
+  '/account-recovery',
+  '/email',
+  '/account-deletion',
+  '/logout',
+] as const;
 // Authentication APIs are implemented by the Accounts gateway auth boundary,
 // not the identity-page SSR Worker. Keep these ahead of the generic /api/*
 // route so a Console request reaches the auth gateway service binding.
