@@ -264,7 +264,8 @@ export default {
     const isBrandHost = websiteHosts.includes(url.hostname.toLowerCase());
     // Public discovery files belong to the Portal build, not the fixed edge
     // sitemap or a separately configured legacy static products origin.
-    const isDiscoveryDocument = pathname === '/llms.txt' || pathname === '/llms-full.txt'
+    const isDiscoveryDocument = pathname === '/robots.txt'
+      || pathname === '/llms.txt' || pathname === '/llms-full.txt'
       || /^\/products\/[a-z0-9-]+(?:\.en)?\.md$/.test(pathname)
       || (isBrandHost && pathname === '/sitemap.xml');
     if (isDiscoveryDocument && (request.method === 'GET' || request.method === 'HEAD')) {

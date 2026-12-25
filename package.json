@@ -2,7 +2,7 @@
   "name": "frontend-router",
   "version": "0.1.0",
   "private": true,
-  "description": "Cloudflare Worker ingress for Console static assets, SSR boundaries, and same-origin API proxying.",
+  "description": "Cloudflare Worker edge router for www.svc.plus (discovery/robots.txt forwarding, legacy marketing 307s) and Console SSR boundary dispatch.",
   "type": "module",
   "engines": {
     "node": ">=22 <27"

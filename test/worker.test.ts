@@ -309,20 +309,30 @@ describe('brand domains', () => {
       });
     }
     it(`serves crawler metadata on ${host} from the brand domain`, async () => {
-      const runtime = env({ ...website, SSR_PUBLIC: binding(new Response(`<urlset><url><loc>https://${host}/privacy</loc></url></urlset>`, { headers: { 'Content-Type': 'application/xml' } })) });
+      const ssrPublic: WorkerServiceBinding = {
+        fetch: vi.fn(async (input: RequestInfo | URL) => {
+          const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+          if (path === '/robots.txt') {
+            return new Response(`User-agent: ClaudeBot\nDisallow: /*\n\nSitemap: https://${host}/sitemap.xml\n`, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+          }
+          return new Response(`<urlset><url><loc>https://${host}/privacy</loc></url></urlset>`, { headers: { 'Content-Type': 'application/xml' } });
+        }),
+      };
+      const runtime = env({ ...website, SSR_PUBLIC: ssrPublic });
       const robots = await worker.fetch(new Request(`https://${host}/robots.txt`), runtime);
       const sitemap = await worker.fetch(new Request(`https://${host}/sitemap.xml`), runtime);
 
       expect(robots.status).toBe(200);
       expect(robots.headers.get('Content-Type')).toContain('text/plain');
       expect(robots.headers.get('Location')).toBeNull();
+      expect(robots.headers.get('X-Frontend-Route')).toBe('ssr-public');
       expect(await robots.text()).toContain(`Sitemap: https://${host}/sitemap.xml`);
 
       expect(sitemap.status).toBe(200);
       expect(sitemap.headers.get('Content-Type')).toContain('application/xml');
       expect(sitemap.headers.get('Location')).toBeNull();
       expect(await sitemap.text()).toContain(`<loc>https://${host}/privacy</loc>`);
-      expect(runtime.SSR_PUBLIC?.fetch).toHaveBeenCalledOnce();
+      expect(runtime.SSR_PUBLIC?.fetch).toHaveBeenCalledTimes(2);
       expect(runtime.SSR_WORKSPACE?.fetch).not.toHaveBeenCalled();
     });
     it(`supports metadata HEAD requests on ${host}`, async () => {
@@ -473,7 +483,7 @@ describe('www legacy marketing redirects', () => {
   it.each(['GET', 'HEAD'])('preserves non-marketing paths for %s', async method => {
     const paths = [
       ['/.well-known/security.txt', 'ssr-public'], ['/llms.txt', 'ssr-public'],
-      ['/products/xconnect.md', 'ssr-public'], ['/robots.txt', 'static'], ['/sitemap.xml', 'static'],
+      ['/products/xconnect.md', 'ssr-public'], ['/robots.txt', 'ssr-public'], ['/sitemap.xml', 'static'],
       ['/api/auth/session', 'ssr-auth'], ['/api/connectors/google-drive/callback', 'api'],
       ['/login', 'ssr-auth'], ['/register', 'ssr-auth'], ['/account-recovery', 'ssr-public'], ['/panel/account', 'ssr-console'],
       ['/products/xconnect/callback', 'ssr-public'], ['/products/xconnect/oauth/callback', 'ssr-public'],
