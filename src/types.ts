@@ -2,6 +2,10 @@ export interface WorkerServiceBinding {
   fetch(request: Request): Promise<Response>;
 }
 
+export interface CanaryKvBinding {
+  get(key: string): Promise<string | null>;
+}
+
 export interface Env {
   WEBSITE_HOSTS?: string;
   PLATFORM_ORIGIN?: string;
@@ -11,6 +15,10 @@ export interface Env {
   API_ORIGIN?: string;
   STATIC_CACHE_TTL?: string;
   PUBLIC_CACHE_TTL?: string;
+  AIWS_ORIGIN?: string;
+  AIWS_CANARY_PERCENT?: string;
+  AIWS_CANARY_OVERRIDE_SECRET?: string;
+  AIWS_CANARY_KV?: CanaryKvBinding;
   API_AUTH?: WorkerServiceBinding;
   // One origin per content section. A section is served from its origin only
   // when the origin is set, so an unset variable keeps the section on its SSR
