@@ -1,4 +1,5 @@
 import { handleAiWorkspaceCanaryRequest, isAiWorkspaceHost } from './ai-workspace-canary';
+import { handleOfrepEdgeProxy, isOfrepEvaluatePath } from './ofrep-edge-proxy';
 import { isImmutableStaticAsset, isStaticAsset, routeForPath, staticSectionForPath, type StaticSection } from './routes';
 import type { Env, FrontendRoute, WorkerServiceBinding } from './types';
 
@@ -489,6 +490,9 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     const hostname = url.hostname.toLowerCase();
+    if (isOfrepEvaluatePath(pathname)) {
+      return handleOfrepEdgeProxy(request, env, requestId);
+    }
     if (isAiWorkspaceHost(hostname, env)) {
       return handleAiWorkspaceCanaryRequest(request, env, requestId);
     }

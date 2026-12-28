@@ -19,6 +19,7 @@ export interface Env {
   AIWS_CANARY_PERCENT?: string;
   AIWS_CANARY_OVERRIDE_SECRET?: string;
   AIWS_CANARY_KV?: CanaryKvBinding;
+  OFREP_ORIGIN_URL?: string;
   API_AUTH?: WorkerServiceBinding;
   // One origin per content section. A section is served from its origin only
   // when the origin is set, so an unset variable keeps the section on its SSR
