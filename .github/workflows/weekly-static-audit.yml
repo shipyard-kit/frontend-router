@@ -1,0 +1,67 @@
+name: Weekly Static Audit
+
+'on':
+  schedule:
+    - cron: "41 1 * * 1"
+  workflow_dispatch:
+    inputs:
+      report_week:
+        description: "Optional ISO week override (YYYY-Www)"
+        required: false
+        type: string
+        default: ""
+  pull_request:
+    paths:
+      - .github/workflows/weekly-static-audit.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-static-audit-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate weekly audit contract
+        run: |
+          ruby -ryaml -e 'w=YAML.load_file(ARGV.fetch(0)); a=w.fetch("jobs").fetch("audit"); t=w.fetch("on"); abort "invalid audit contract" unless t.key?("schedule") && t.key?("workflow_dispatch") && a.fetch("uses").start_with?("shipyard-kit/.github/.github/workflows/reusable-static-audit.yml@") && a.fetch("with").fetch("enable_opengrep") == true && a.fetch("with").fetch("enable_db_readonly") == false' .github/workflows/weekly-static-audit.yml
+
+  audit:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      issues: write
+    uses: shipyard-kit/.github/.github/workflows/reusable-static-audit.yml@main
+    with:
+      stack: ts-nextjs
+      repo_label: ${{ github.repository }}
+      opengrep_rules_ref: main
+      enable_knip: true
+      enable_deadcode: false
+      enable_golangci: false
+      enable_flutter_analyze: false
+      enable_dart_code_linter: false
+      enable_jscpd: true
+      enable_depcruise: false
+      enable_opengrep: true
+      enable_sqlfluff: false
+      enable_squawk: false
+      enable_kubelinter: false
+      enable_flux_local: false
+      enable_db_readonly: false
+      fetch_days: 95
+      go_version: "1.26.4"
+      node_version: "22"
+      flutter_version: "3.50.1"
+      flutter_working_directory: "."
+      upsert_issue: true
+      issue_label: tech-debt-audit
+      report_week: ${{ inputs.report_week || '' }}
