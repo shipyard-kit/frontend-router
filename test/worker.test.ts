@@ -1036,3 +1036,18 @@ describe('VPS fallback origin', () => {
     }
   });
 });
+
+describe('MCP discovery redirect and Next segment prefetch routing', () => {
+  it('redirects GET/HEAD /mcp on brand hosts to /.well-known/mcp/server-card.json', async () => {
+    for (const method of ['GET', 'HEAD'] as const) {
+      for (const path of ['/mcp', '/mcp/']) {
+        const response = await worker.fetch(
+          new Request(`https://xworktech.com${path}`, { method }),
+          env({ WEBSITE_HOSTS: 'xworktech.com' }),
+        );
+        expect(response.status).toBe(308);
+        expect(response.headers.get('Location')).toBe('https://xworktech.com/.well-known/mcp/server-card.json');
+      }
+    }
+  });
+});

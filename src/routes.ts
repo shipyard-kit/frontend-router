@@ -4,6 +4,10 @@ const STATIC_PREFIXES = ['/_next/', '/static/', '/assets/'] as const;
 const IMMUTABLE_STATIC_PREFIXES = ['/_next/static/', '/static/', '/assets/'] as const;
 const STATIC_DOCUMENTS = new Set(['/favicon.ico', '/robots.txt', '/sitemap.xml']);
 const STATIC_EXTENSION = /\.(?:avif|css|gif|ico|jpe?g|js|map|png|svg|txt|webp|woff2?|xml)$/i;
+// Next.js 15/16 App Router client segment prefetch payloads (e.g. __next._tree.txt)
+// must stay on the same SSR boundary as their HTML page instead of falling into
+// the generic .txt static asset rule when the section is not served statically.
+const NEXT_SEGMENT_PREFETCH = /(?:^|\/)__next\.[^/]+\.txt$/;
 
 const AUTH_PREFIXES = [
   '/login',
@@ -92,6 +96,7 @@ function matchesAnyPrefix(pathname: string, prefixes: readonly string[]): boolea
 }
 
 export function isStaticAsset(pathname: string): boolean {
+  if (NEXT_SEGMENT_PREFETCH.test(pathname)) return false;
   return (
     STATIC_DOCUMENTS.has(pathname) ||
     STATIC_PREFIXES.some((prefix) => pathname.startsWith(prefix)) ||

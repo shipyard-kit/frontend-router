@@ -585,6 +585,19 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
+    if (isBrandHost && (pathname === '/mcp' || pathname === '/mcp/') &&
+        (request.method === 'GET' || request.method === 'HEAD')) {
+      const target = new URL('/.well-known/mcp/server-card.json', url.origin);
+      return new Response(null, {
+        status: 308,
+        headers: {
+          Location: target.toString(),
+          'Cache-Control': 'public, max-age=300, s-maxage=3600',
+          'X-Request-Id': requestId,
+        },
+      });
+    }
+
     // Check Accept: text/markdown BEFORE staticOriginFor so markdown
     // negotiation bypasses static CF Pages and reaches origin / VPS fallback.
     const wantsMarkdown = prefersMarkdown(request);
